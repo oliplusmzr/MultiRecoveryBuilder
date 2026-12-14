@@ -1,0 +1,448 @@
+name: Custom Recovery Builder (OFRP / TWRP / PBRP / SHRP)
+
+run-name: ${{ inputs.RECOVERY }} ${{ inputs.MANIFEST_BRANCH }} (${{ inputs.BUILD_TARGET }})
+
+on:
+  workflow_dispatch:
+    inputs:
+      RECOVERY:
+        description: 'Recovery project'
+        required: true
+        default: 'OrangeFox'
+        type: choice
+        options:
+        - OrangeFox
+        - TWRP
+        - PBRP
+        - SHRP
+      MANIFEST_BRANCH:
+        description: 'Manifest branch. OFOX: 14.1 13.0 12.1 11.0 10.0 9.0 8.1 7.1 6.0 | TWRP: twrp-12.1 twrp-11 twrp-7.1 | PBRP: android-12.1 android-11.0 android-9.0 | SHRP: shrp-12.1 v3_11.0 v3_10.0 v3_9.0'
+        required: true
+        default: '14.1'
+        type: string
+      MANIFEST_URL_OVERRIDE:
+        description: 'Optional: custom manifest URL (TWRP/PBRP/SHRP only, leave empty for default)'
+        required: false
+        default: ''
+        type: string
+      DEVICE_TREE:
+        description: 'Recovery Tree URL (https://...)'
+        required: true
+        default: 'https://github.com/oliplusmzr/recovery_device_samsung_a24'
+        type: string
+      DEVICE_TREE_BRANCH:
+        description: 'Recovery Tree Branch'
+        required: true
+        default: 'OFOX'
+        type: string
+      PRIVATE_TREE:
+        description: 'Tree is private (clone with OZEL_TOKEN, hide tree link in release)'
+        required: false
+        default: true
+        type: boolean
+      BUILD_TARGET:
+        description: 'Build Target'
+        required: true
+        default: 'recovery'
+        type: choice
+        options:
+        - boot
+        - recovery
+        - vendorboot
+      PATCH_REBOOT:
+        description: 'Apply Samsung OneUI 7 reboot patch'
+        required: false
+        default: true
+        type: boolean
+      LDCHECK:
+        description: 'Use LDCHECK'
+        required: false
+        default: false
+        type: boolean
+      LDCHECKPATH:
+        description: 'Path of blobs to check (only used if LDCHECK is on)'
+        required: false
+        default: 'system/bin/qseecomd'
+        type: string
+
+jobs:
+  build:
+    name: Build ${{ inputs.RECOVERY }} by ${{ github.actor }}
+    # 22.04: python2 (legacy dallar) 24.04'te yok
+    runs-on: ubuntu-22.04
+    timeout-minutes: 330
+    if: github.event.repository.owner.id == github.event.sender.id
+    permissions:
+      contents: write
+    # Girdiler script metnine gomulmesin diye env uzerinden okunur
+    env:
+      RECOVERY: ${{ inputs.RECOVERY }}
+      MANIFEST_BRANCH: ${{ inputs.MANIFEST_BRANCH }}
+      MANIFEST_URL_OVERRIDE: ${{ inputs.MANIFEST_URL_OVERRIDE }}
+      DEVICE_TREE: ${{ inputs.DEVICE_TREE }}
+      DEVICE_TREE_BRANCH: ${{ inputs.DEVICE_TREE_BRANCH }}
+      PRIVATE_TREE: ${{ inputs.PRIVATE_TREE }}
+      BUILD_TARGET: ${{ inputs.BUILD_TARGET }}
+      LDCHECKPATH: ${{ inputs.LDCHECKPATH }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@v4
+
+    - name: Display Inputs and Validate
+      env:
+        OZEL_TOKEN: ${{ secrets.OZEL_TOKEN }}
+      run: |
+        case "$DEVICE_TREE" in
+          https://*) ;;
+          *) echo "::error::DEVICE_TREE https:// ile baslamali"; exit 1 ;;
+        esac
+
+        if [ "$PRIVATE_TREE" = "true" ]; then
+          # Ozel tree adresi loglarda gorunmesin
+          echo "::add-mask::$DEVICE_TREE"
+          if [ -z "$OZEL_TOKEN" ]; then
+            echo "::error::PRIVATE_TREE acik ama OZEL_TOKEN secret'i bos"
+            exit 1
+          fi
+        fi
+
+        echo "Displaying variables/inputs."
+        echo "Recovery: $RECOVERY"
+        echo "Manifest Branch: $MANIFEST_BRANCH"
+        echo "Build Target: ${BUILD_TARGET}image"
+        echo "Private tree: $PRIVATE_TREE"
+        if [ "$PRIVATE_TREE" != "true" ]; then
+          echo "Device Tree: $DEVICE_TREE"
+          echo "Device Branch: $DEVICE_TREE_BRANCH"
+        fi
+
+    - name: Resolve recovery settings
+      run: |
+        LEGACY=false
+        NEED_PY2=false
+        PREFER_PREFIXES=""
+        DEFAULT_URL=""
+
+        case "$RECOVERY" in
+          OrangeFox)
+            case "$MANIFEST_BRANCH" in
+              11.0|12.1|13.0|14.1)
+                LEGACY=false; PREFER_PREFIXES="twrp_" ;;
+              6.0|7.1|8.1|9.0|10.0)
+                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="omni_" ;;
+              *)
+                echo "::error::OrangeFox icin gecersiz dal: $MANIFEST_BRANCH"; exit 1 ;;
+            esac
+            if [ -n "$MANIFEST_URL_OVERRIDE" ]; then
+              echo "::warning::OrangeFox kendi sync scriptini kullanir, MANIFEST_URL_OVERRIDE yok sayildi"
+            fi
+            SRC_DIR="${GITHUB_WORKSPACE}/OrangeFox/fox_${MANIFEST_BRANCH}"
+            ;;
+          TWRP)
+            case "$MANIFEST_BRANCH" in
+              twrp-5.*|twrp-6.*|twrp-7.*|twrp-8.*|twrp-9.*)
+                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="omni_"
+                DEFAULT_URL="https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git" ;;
+              twrp-*)
+                LEGACY=false; PREFER_PREFIXES="twrp_"
+                DEFAULT_URL="https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git" ;;
+              *)
+                echo "::error::TWRP dali 'twrp-' ile baslamali (ornek: twrp-12.1): $MANIFEST_BRANCH"; exit 1 ;;
+            esac
+            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${MANIFEST_BRANCH}"
+            ;;
+          PBRP)
+            case "$MANIFEST_BRANCH" in
+              android-6.0|android-7.1|android-8.1|android-9.0|android-10.0)
+                LEGACY=true; NEED_PY2=true ;;
+              android-*)
+                LEGACY=false ;;
+              *)
+                echo "::error::PBRP dali 'android-' ile baslamali (ornek: android-12.1): $MANIFEST_BRANCH"; exit 1 ;;
+            esac
+            PREFER_PREFIXES="pb_ omni_"
+            DEFAULT_URL="https://github.com/PitchBlackRecoveryProject/manifest_pb.git"
+            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${MANIFEST_BRANCH}"
+            ;;
+          SHRP)
+            case "$MANIFEST_BRANCH" in
+              v3_9.0)
+                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="omni_ twrp_" ;;
+              v3_10.0)
+                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="twrp_ omni_" ;;
+              v3_11.0|shrp-12.1)
+                LEGACY=false; PREFER_PREFIXES="twrp_ omni_" ;;
+              *)
+                echo "::error::SHRP icin gecersiz dal (v3_9.0, v3_10.0, v3_11.0, shrp-12.1): $MANIFEST_BRANCH"; exit 1 ;;
+            esac
+            DEFAULT_URL="https://github.com/SHRP/manifest.git"
+            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${MANIFEST_BRANCH}"
+            ;;
+          *)
+            echo "::error::Bilinmeyen recovery: $RECOVERY"; exit 1 ;;
+        esac
+
+        MANIFEST_URL="${MANIFEST_URL_OVERRIDE:-$DEFAULT_URL}"
+
+        {
+          echo "LEGACY=${LEGACY}"
+          echo "NEED_PY2=${NEED_PY2}"
+          echo "PREFER_PREFIXES=${PREFER_PREFIXES}"
+          echo "MANIFEST_URL=${MANIFEST_URL}"
+          echo "SRC_DIR=${SRC_DIR}"
+        } >> "$GITHUB_ENV"
+
+        echo "Legacy: $LEGACY | Python2: $NEED_PY2 | Manifest: ${MANIFEST_URL:-<OrangeFox sync script>}"
+
+    # NOT: Bu iki action sabit surum etiketi sunmuyor; mumkunse commit SHA'ya sabitle
+    - name: Clean-up
+      uses: rokibhasansagar/slimhub_actions@main
+
+    - name: Swap Space
+      uses: pierotofy/set-swap-space@master
+      with:
+        swap-size-gb: 12
+
+    - name: Build Environment
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y aria2
+        git clone --depth 1 https://gitlab.com/OrangeFox/misc/scripts /tmp/ofox-scripts
+        cd /tmp/ofox-scripts
+        sudo bash setup/android_build_env.sh
+
+    - name: Sync sources
+      run: |
+        git config --global user.name "${GITHUB_ACTOR}"
+        git config --global user.email "${GITHUB_ACTOR_ID}+${GITHUB_ACTOR}@users.noreply.github.com"
+        mkdir -p "$(dirname "$SRC_DIR")"
+
+        if [ "$RECOVERY" = "OrangeFox" ]; then
+          cd "$(dirname "$SRC_DIR")"
+          git clone https://gitlab.com/OrangeFox/sync.git
+          if [ "$LEGACY" = "true" ]; then
+            echo "Sync legacy fox_${MANIFEST_BRANCH} branch"
+            cd sync/legacy
+            ./orangefox_sync_legacy.sh --branch "$MANIFEST_BRANCH" --path "$SRC_DIR"
+          else
+            echo "Sync fox_${MANIFEST_BRANCH} branch"
+            cd sync
+            ./orangefox_sync.sh --branch "$MANIFEST_BRANCH" --path "$SRC_DIR"
+          fi
+        else
+          if ! command -v repo >/dev/null 2>&1; then
+            curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /tmp/repo
+            sudo install -m 755 /tmp/repo /usr/local/bin/repo
+          fi
+          mkdir -p "$SRC_DIR"
+          cd "$SRC_DIR"
+          echo "Sync $RECOVERY ($MANIFEST_BRANCH)"
+          repo init --depth=1 -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH"
+          repo sync -c -j"$(nproc --all)" --force-sync --no-clone-bundle --no-tags
+        fi
+
+    # NOT: patch-reboot.sh disaridan indirilip calistiriliyor; repoya koyup oradan calistirmak daha guvenli
+    - name: Patch Reboot for Samsung OneUI 7
+      if: inputs.PATCH_REBOOT
+      run: |
+        cd "$SRC_DIR"
+        curl -fsSL https://raw.githubusercontent.com/oliplusmzr/twrp-patch-files/main/patch-reboot.sh -o patch-reboot.sh
+        chmod +x patch-reboot.sh
+        ./patch-reboot.sh
+
+    - name: Clone Device Tree
+      env:
+        OZEL_TOKEN: ${{ secrets.OZEL_TOKEN }}
+      run: |
+        cd "$SRC_DIR"
+        if [ "$PRIVATE_TREE" = "true" ]; then
+          CLONE_URL="https://${OZEL_TOKEN}@${DEVICE_TREE#https://}"
+        else
+          CLONE_URL="$DEVICE_TREE"
+        fi
+        git clone "$CLONE_URL" -b "$DEVICE_TREE_BRANCH" ./device_tree
+        cd device_tree
+        # Token .git/config icinde kalmasin
+        git remote set-url origin "$DEVICE_TREE"
+        echo "COMMIT_ID=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+
+    - name: Extracting variables from .mk file
+      run: |
+        cd "$SRC_DIR/device_tree"
+
+        # $1 = degisken adi, $2 = dosya
+        get_var() {
+          sed -n "/^[[:space:]]*$1[[:space:]]*:=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*\$//;p;q}" "$2"
+        }
+
+        DEVICE_MAKEFILE=""
+        DEVICE_DIRECTORY=""
+        DEVICE_NAME=""
+
+        # Once beklenen onekli (twrp_, omni_, pb_) .mk dosyasi, bulunamazsa ilk gecerli olan
+        for prefix in $PREFER_PREFIXES ""; do
+          for file in *.mk; do
+            [ -f "$file" ] || continue
+            makefile=$(get_var PRODUCT_NAME "$file")
+            brand=$(get_var PRODUCT_BRAND "$file")
+            codename=$(get_var PRODUCT_DEVICE "$file")
+            [[ "$makefile" == "$prefix"* ]] || continue
+            if [[ -n "$makefile" && -n "$brand" && -n "$codename" ]]; then
+              DEVICE_MAKEFILE="$makefile"
+              DEVICE_DIRECTORY="device/$brand"
+              DEVICE_NAME="$codename"
+              break 2
+            fi
+          done
+        done
+
+        if [[ -z "$DEVICE_MAKEFILE" || -z "$DEVICE_DIRECTORY" || -z "$DEVICE_NAME" ]]; then
+          echo "::error::PRODUCT_NAME / PRODUCT_BRAND / PRODUCT_DEVICE hicbir .mk dosyasinda bulunamadi"
+          exit 1
+        fi
+
+        echo "Makefile product: $DEVICE_MAKEFILE | Device: $DEVICE_NAME"
+
+        {
+          echo "DEVICE_MAKEFILE=${DEVICE_MAKEFILE}"
+          echo "DEVICE_NAME=${DEVICE_NAME}"
+          echo "DEVICE_DIRECTORY=${DEVICE_DIRECTORY}"
+        } >> "$GITHUB_ENV"
+
+        cd ../
+        echo "Creating directory: $DEVICE_DIRECTORY"
+        mkdir -p "$DEVICE_DIRECTORY"
+        echo "Moving device_tree to $DEVICE_DIRECTORY/$DEVICE_NAME"
+        mv device_tree "$DEVICE_DIRECTORY/$DEVICE_NAME"
+
+    - name: Installing python2 for legacy builds
+      if: env.NEED_PY2 == 'true'
+      run: |
+        sudo apt-get install -y python2 python-is-python2
+
+    - name: Building ${{ inputs.RECOVERY }}
+      run: |
+        cd "$SRC_DIR"
+        export ALLOW_MISSING_DEPENDENCIES=true
+        set +e
+        source build/envsetup.sh
+        set -e
+        lunch "${DEVICE_MAKEFILE}-eng"
+
+        case "$RECOVERY" in
+          OrangeFox|TWRP)
+            if [ "$LEGACY" = "true" ]; then
+              mka "${BUILD_TARGET}image"
+            else
+              mka adbd "${BUILD_TARGET}image"
+            fi
+            ;;
+          PBRP)
+            if [ "$LEGACY" = "false" ] && [ "$BUILD_TARGET" = "recovery" ]; then
+              mka pbrp
+            else
+              [ "$LEGACY" = "false" ] && echo "::warning::PBRP icin 'mka pbrp' yalnizca recovery hedefinde kullanildi; ${BUILD_TARGET}image derleniyor"
+              mka "${BUILD_TARGET}image"
+            fi
+            ;;
+          SHRP)
+            mka "${BUILD_TARGET}image"
+            ;;
+        esac
+
+    - name: Set Build Date
+      run: |
+        echo "BUILD_DATE=$(TZ=Europe/Istanbul date +%Y%m%d)" >> "$GITHUB_ENV"
+
+    - name: Collect outputs
+      run: |
+        shopt -s nullglob
+        OUT="${SRC_DIR}/out/target/product/${DEVICE_NAME}"
+        STAGE="${GITHUB_WORKSPACE}/release_out"
+        mkdir -p "$STAGE"
+
+        case "$BUILD_TARGET" in
+          recovery)   TARGET_IMG="recovery.img" ;;
+          boot)       TARGET_IMG="boot.img" ;;
+          vendorboot) TARGET_IMG="vendor_boot.img" ;;
+        esac
+
+        case "$RECOVERY" in
+          OrangeFox) PATTERNS=("OrangeFox*.img" "OrangeFox*.img.tar" "OrangeFox*.zip" "ramdisk-recovery.*") ;;
+          TWRP)      PATTERNS=("$TARGET_IMG" "ramdisk-recovery.*") ;;
+          PBRP)      PATTERNS=("PBRP*.zip" "PBRP*.img" "$TARGET_IMG" "ramdisk-recovery.*") ;;
+          SHRP)      PATTERNS=("SHRP*.zip" "SHRP*.img" "$TARGET_IMG" "ramdisk-recovery.*") ;;
+        esac
+
+        for pat in "${PATTERNS[@]}"; do
+          for f in "$OUT"/$pat; do
+            base=$(basename "$f")
+            case "$base" in
+              # Genel isimli dosyalar farkli recovery'lerde cakismasin
+              recovery.img|boot.img|vendor_boot.img|ramdisk-recovery.*)
+                out="${RECOVERY}-${DEVICE_NAME}-${BUILD_DATE}-${base}" ;;
+              *)
+                out="$base" ;;
+            esac
+            cp -f "$f" "$STAGE/$out"
+          done
+        done
+
+        has_img=false
+        has_zip=false
+        for f in "$STAGE"/*.img; do
+          [[ "$f" == *ramdisk-recovery* ]] || has_img=true
+        done
+        for f in "$STAGE"/*.zip; do
+          has_zip=true
+        done
+
+        if [ "$has_img" != "true" ]; then
+          echo "::error::Cikti .img dosyasi bulunamadi ($OUT)"
+          ls -la "$OUT" || true
+          exit 1
+        fi
+        if [ "$has_zip" != "true" ]; then
+          echo "::warning::Cikti .zip dosyasi bulunamadi"
+        fi
+
+        (cd "$STAGE" && md5sum -- *) > "${GITHUB_WORKSPACE}/release_md5.txt"
+        cat "${GITHUB_WORKSPACE}/release_md5.txt"
+
+        {
+          echo "Recovery: ${RECOVERY}"
+          echo "Manifest Branch: ${MANIFEST_BRANCH}"
+          echo "Build Target: ${BUILD_TARGET}image"
+          if [ "$PRIVATE_TREE" = "true" ]; then
+            echo "Device: private tree (commit ${COMMIT_ID:0:7})"
+          else
+            TREE_URL="${DEVICE_TREE%.git}"
+            echo "Device: [Device Tree/Branch](${TREE_URL}/tree/${DEVICE_TREE_BRANCH})"
+            echo "Commit: Most recent [commit](${TREE_URL}/commit/${COMMIT_ID}) during building."
+          fi
+          echo
+          echo "MD5:"
+          echo '```'
+          cat "${GITHUB_WORKSPACE}/release_md5.txt"
+          echo '```'
+        } > "${GITHUB_WORKSPACE}/release_body.md"
+
+    - name: Upload to Release
+      uses: softprops/action-gh-release@v2
+      with:
+        files: release_out/*
+        fail_on_unmatched_files: true
+        name: Unofficial ${{ inputs.RECOVERY }} for ${{ env.DEVICE_NAME }} // ${{ env.BUILD_DATE }}
+        tag_name: ${{ github.run_id }}
+        body_path: release_body.md
+
+    - name: Run LDCheck
+      if: inputs.LDCHECK
+      continue-on-error: true
+      run: |
+        ROOT="${SRC_DIR}/out/target/product/${DEVICE_NAME}/recovery/root"
+        cp -n "${GITHUB_WORKSPACE}/tools/libneeds" "$ROOT/"
+        cp -n "${GITHUB_WORKSPACE}/tools/ldcheck" "$ROOT/"
+        cd "$ROOT"
+        python3 ldcheck -p system/lib64:vendor/lib64:system/lib:vendor/lib -d "$LDCHECKPATH"
+        echo "Done checking missing dependencies. Review, and reconfigure your tree."
