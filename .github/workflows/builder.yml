@@ -1,6 +1,5 @@
-name: Custom Recovery Builder (OFRP / TWRP / PBRP / SHRP)
-
-run-name: ${{ inputs.RECOVERY }} ${{ inputs.MANIFEST_BRANCH }} (${{ inputs.BUILD_TARGET }})
+name: Multi Recovery Builder
+run-name: ${{ inputs.RECOVERY }} ${{ inputs.CUSTOM_MANIFEST && inputs.CUSTOM_MANIFEST_BRANCH || inputs.MANIFEST_BRANCH }} (${{ inputs.BUILD_TARGET }})
 
 on:
   workflow_dispatch:
@@ -16,12 +15,50 @@ on:
         - PBRP
         - SHRP
       MANIFEST_BRANCH:
-        description: 'Manifest branch. OFOX: 14.1 13.0 12.1 11.0 10.0 9.0 8.1 7.1 6.0 | TWRP: twrp-12.1 twrp-11 twrp-7.1 | PBRP: android-12.1 android-11.0 android-9.0 | SHRP: shrp-12.1 v3_11.0 v3_10.0 v3_9.0'
+        description: 'Manifest branch (pick the one that starts with your Recovery project name; ignored if Custom manifest is ticked)'
         required: true
-        default: '14.1'
+        default: 'OrangeFox: 14.1'
+        type: choice
+        options:
+        - 'OrangeFox: 14.1'
+        - 'OrangeFox: 13.0'
+        - 'OrangeFox: 12.1'
+        - 'OrangeFox: 11.0'
+        - 'OrangeFox: 10.0'
+        - 'OrangeFox: 9.0'
+        - 'OrangeFox: 8.1'
+        - 'OrangeFox: 7.1'
+        - 'OrangeFox: 6.0'
+        - 'TWRP: twrp-12.1'
+        - 'TWRP: twrp-11'
+        - 'TWRP: twrp-9.0'
+        - 'TWRP: twrp-8.1'
+        - 'TWRP: twrp-7.1'
+        - 'TWRP: twrp-6.0'
+        - 'TWRP: twrp-5.1'
+        - 'PBRP: android-12.1'
+        - 'PBRP: android-11.0'
+        - 'PBRP: android-10.0'
+        - 'PBRP: android-9.0'
+        - 'PBRP: android-8.1'
+        - 'PBRP: android-7.1'
+        - 'PBRP: android-6.0'
+        - 'SHRP: shrp-12.1'
+        - 'SHRP: v3_11.0'
+        - 'SHRP: v3_10.0'
+        - 'SHRP: v3_9.0'
+      CUSTOM_MANIFEST:
+        description: 'Use custom manifest (tick = the two fields below are used, the Manifest branch list above is ignored)'
+        required: false
+        default: false
+        type: boolean
+      CUSTOM_MANIFEST_URL:
+        description: 'Custom manifest URL (https://..., only if ticked; empty = default URL of the project)'
+        required: false
+        default: ''
         type: string
-      MANIFEST_URL_OVERRIDE:
-        description: 'Optional: custom manifest URL (TWRP/PBRP/SHRP only, leave empty for default)'
+      CUSTOM_MANIFEST_BRANCH:
+        description: 'Custom manifest branch (only if ticked, e.g. twrp-14.1 / android-13.0)'
         required: false
         default: ''
         type: string
@@ -68,17 +105,17 @@ on:
 jobs:
   build:
     name: Build ${{ inputs.RECOVERY }} by ${{ github.actor }}
-    # 22.04: python2 (legacy dallar) 24.04'te yok
     runs-on: ubuntu-22.04
     timeout-minutes: 330
     if: github.event.repository.owner.id == github.event.sender.id
     permissions:
       contents: write
-    # Girdiler script metnine gomulmesin diye env uzerinden okunur
     env:
       RECOVERY: ${{ inputs.RECOVERY }}
       MANIFEST_BRANCH: ${{ inputs.MANIFEST_BRANCH }}
-      MANIFEST_URL_OVERRIDE: ${{ inputs.MANIFEST_URL_OVERRIDE }}
+      CUSTOM_MANIFEST: ${{ inputs.CUSTOM_MANIFEST }}
+      CUSTOM_MANIFEST_URL: ${{ inputs.CUSTOM_MANIFEST_URL }}
+      CUSTOM_MANIFEST_BRANCH: ${{ inputs.CUSTOM_MANIFEST_BRANCH }}
       DEVICE_TREE: ${{ inputs.DEVICE_TREE }}
       DEVICE_TREE_BRANCH: ${{ inputs.DEVICE_TREE_BRANCH }}
       PRIVATE_TREE: ${{ inputs.PRIVATE_TREE }}
@@ -98,7 +135,6 @@ jobs:
         esac
 
         if [ "$PRIVATE_TREE" = "true" ]; then
-          # Ozel tree adresi loglarda gorunmesin
           echo "::add-mask::$DEVICE_TREE"
           if [ -z "$OZEL_TOKEN" ]; then
             echo "::error::PRIVATE_TREE acik ama OZEL_TOKEN secret'i bos"
@@ -108,7 +144,7 @@ jobs:
 
         echo "Displaying variables/inputs."
         echo "Recovery: $RECOVERY"
-        echo "Manifest Branch: $MANIFEST_BRANCH"
+        echo "Custom manifest: $CUSTOM_MANIFEST"
         echo "Build Target: ${BUILD_TARGET}image"
         echo "Private tree: $PRIVATE_TREE"
         if [ "$PRIVATE_TREE" != "true" ]; then
@@ -118,6 +154,34 @@ jobs:
 
     - name: Resolve recovery settings
       run: |
+        if [ "$CUSTOM_MANIFEST" = "true" ]; then
+          BRANCH="$CUSTOM_MANIFEST_BRANCH"
+          URL_OVR="$CUSTOM_MANIFEST_URL"
+          if [ -z "$BRANCH" ]; then
+            echo "::error::Custom manifest isaretli ama CUSTOM_MANIFEST_BRANCH bos"; exit 1
+          fi
+        else
+          case "$MANIFEST_BRANCH" in
+            "$RECOVERY: "*) ;;
+            *) echo "::error::Manifest branch '$MANIFEST_BRANCH' secili projeyle ($RECOVERY) uyusmuyor"; exit 1 ;;
+          esac
+          BRANCH="${MANIFEST_BRANCH#*: }"
+          URL_OVR=""
+        fi
+
+        case "$BRANCH" in
+          ""|*[!A-Za-z0-9._/-]*) echo "::error::Gecersiz dal adi: $BRANCH"; exit 1 ;;
+        esac
+        case "$URL_OVR" in
+          ""|https://*) ;;
+          *) echo "::error::CUSTOM_MANIFEST_URL https:// ile baslamali"; exit 1 ;;
+        esac
+        VER=$(printf '%s' "$BRANCH" | grep -oE '[0-9]+(\.[0-9]+)?' | tail -1 || true)
+        if [ -z "$VER" ]; then
+          echo "::error::Dal adindan Android surumu cikarilamadi: $BRANCH"; exit 1
+        fi
+        MAJOR="${VER%%.*}"
+
         LEGACY=false
         NEED_PY2=false
         PREFER_PREFIXES=""
@@ -125,66 +189,49 @@ jobs:
 
         case "$RECOVERY" in
           OrangeFox)
-            case "$MANIFEST_BRANCH" in
-              11.0|12.1|13.0|14.1)
-                LEGACY=false; PREFER_PREFIXES="twrp_" ;;
-              6.0|7.1|8.1|9.0|10.0)
-                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="omni_" ;;
-              *)
-                echo "::error::OrangeFox icin gecersiz dal: $MANIFEST_BRANCH"; exit 1 ;;
-            esac
-            if [ -n "$MANIFEST_URL_OVERRIDE" ]; then
-              echo "::warning::OrangeFox kendi sync scriptini kullanir, MANIFEST_URL_OVERRIDE yok sayildi"
+            BRANCH="${BRANCH#fox_}"
+            if [ "$MAJOR" -le 10 ]; then
+              LEGACY=true; PREFER_PREFIXES="omni_"
+            else
+              PREFER_PREFIXES="twrp_"
             fi
-            SRC_DIR="${GITHUB_WORKSPACE}/OrangeFox/fox_${MANIFEST_BRANCH}"
+            if [ -n "$URL_OVR" ]; then
+              echo "::warning::OrangeFox kendi sync scriptini kullanir, custom manifest URL yok sayildi"
+              URL_OVR=""
+            fi
+            SRC_DIR="${GITHUB_WORKSPACE}/OrangeFox/fox_${BRANCH}"
             ;;
           TWRP)
-            case "$MANIFEST_BRANCH" in
-              twrp-5.*|twrp-6.*|twrp-7.*|twrp-8.*|twrp-9.*)
-                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="omni_"
-                DEFAULT_URL="https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git" ;;
-              twrp-*)
-                LEGACY=false; PREFER_PREFIXES="twrp_"
-                DEFAULT_URL="https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git" ;;
-              *)
-                echo "::error::TWRP dali 'twrp-' ile baslamali (ornek: twrp-12.1): $MANIFEST_BRANCH"; exit 1 ;;
-            esac
-            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${MANIFEST_BRANCH}"
+            if [ "$MAJOR" -le 9 ]; then
+              LEGACY=true; PREFER_PREFIXES="omni_"
+              DEFAULT_URL="https://github.com/minimal-manifest-twrp/platform_manifest_twrp_omni.git"
+            else
+              PREFER_PREFIXES="twrp_"
+              DEFAULT_URL="https://github.com/minimal-manifest-twrp/platform_manifest_twrp_aosp.git"
+            fi
+            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${BRANCH}"
             ;;
           PBRP)
-            case "$MANIFEST_BRANCH" in
-              android-6.0|android-7.1|android-8.1|android-9.0|android-10.0)
-                LEGACY=true; NEED_PY2=true ;;
-              android-*)
-                LEGACY=false ;;
-              *)
-                echo "::error::PBRP dali 'android-' ile baslamali (ornek: android-12.1): $MANIFEST_BRANCH"; exit 1 ;;
-            esac
+            [ "$MAJOR" -le 10 ] && LEGACY=true
             PREFER_PREFIXES="pb_ omni_"
             DEFAULT_URL="https://github.com/PitchBlackRecoveryProject/manifest_pb.git"
-            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${MANIFEST_BRANCH}"
+            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${BRANCH}"
             ;;
           SHRP)
-            case "$MANIFEST_BRANCH" in
-              v3_9.0)
-                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="omni_ twrp_" ;;
-              v3_10.0)
-                LEGACY=true; NEED_PY2=true; PREFER_PREFIXES="twrp_ omni_" ;;
-              v3_11.0|shrp-12.1)
-                LEGACY=false; PREFER_PREFIXES="twrp_ omni_" ;;
-              *)
-                echo "::error::SHRP icin gecersiz dal (v3_9.0, v3_10.0, v3_11.0, shrp-12.1): $MANIFEST_BRANCH"; exit 1 ;;
-            esac
+            [ "$MAJOR" -le 10 ] && LEGACY=true
+            if [ "$MAJOR" -eq 9 ]; then PREFER_PREFIXES="omni_ twrp_"; else PREFER_PREFIXES="twrp_ omni_"; fi
             DEFAULT_URL="https://github.com/SHRP/manifest.git"
-            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${MANIFEST_BRANCH}"
+            SRC_DIR="${GITHUB_WORKSPACE}/${RECOVERY}/src_${BRANCH}"
             ;;
           *)
             echo "::error::Bilinmeyen recovery: $RECOVERY"; exit 1 ;;
         esac
 
-        MANIFEST_URL="${MANIFEST_URL_OVERRIDE:-$DEFAULT_URL}"
+        [ "$LEGACY" = "true" ] && NEED_PY2=true
+        MANIFEST_URL="${URL_OVR:-$DEFAULT_URL}"
 
         {
+          echo "SYNC_BRANCH=${BRANCH}"
           echo "LEGACY=${LEGACY}"
           echo "NEED_PY2=${NEED_PY2}"
           echo "PREFER_PREFIXES=${PREFER_PREFIXES}"
@@ -192,9 +239,8 @@ jobs:
           echo "SRC_DIR=${SRC_DIR}"
         } >> "$GITHUB_ENV"
 
-        echo "Legacy: $LEGACY | Python2: $NEED_PY2 | Manifest: ${MANIFEST_URL:-<OrangeFox sync script>}"
+        echo "Branch: $BRANCH (Android $VER) | Legacy: $LEGACY | Python2: $NEED_PY2 | Manifest: ${MANIFEST_URL:-<OrangeFox sync script>}"
 
-    # NOT: Bu iki action sabit surum etiketi sunmuyor; mumkunse commit SHA'ya sabitle
     - name: Clean-up
       uses: rokibhasansagar/slimhub_actions@main
 
@@ -206,7 +252,7 @@ jobs:
     - name: Build Environment
       run: |
         sudo apt-get update
-        sudo apt-get install -y aria2
+        sudo apt-get install -y aria2 zip
         git clone --depth 1 https://gitlab.com/OrangeFox/misc/scripts /tmp/ofox-scripts
         cd /tmp/ofox-scripts
         sudo bash setup/android_build_env.sh
@@ -221,13 +267,13 @@ jobs:
           cd "$(dirname "$SRC_DIR")"
           git clone https://gitlab.com/OrangeFox/sync.git
           if [ "$LEGACY" = "true" ]; then
-            echo "Sync legacy fox_${MANIFEST_BRANCH} branch"
+            echo "Sync legacy fox_${SYNC_BRANCH} branch"
             cd sync/legacy
-            ./orangefox_sync_legacy.sh --branch "$MANIFEST_BRANCH" --path "$SRC_DIR"
+            ./orangefox_sync_legacy.sh --branch "$SYNC_BRANCH" --path "$SRC_DIR"
           else
-            echo "Sync fox_${MANIFEST_BRANCH} branch"
+            echo "Sync fox_${SYNC_BRANCH} branch"
             cd sync
-            ./orangefox_sync.sh --branch "$MANIFEST_BRANCH" --path "$SRC_DIR"
+            ./orangefox_sync.sh --branch "$SYNC_BRANCH" --path "$SRC_DIR"
           fi
         else
           if ! command -v repo >/dev/null 2>&1; then
@@ -236,13 +282,12 @@ jobs:
           fi
           mkdir -p "$SRC_DIR"
           cd "$SRC_DIR"
-          echo "Sync $RECOVERY ($MANIFEST_BRANCH)"
-          repo init --depth=1 -u "$MANIFEST_URL" -b "$MANIFEST_BRANCH"
+          echo "Sync $RECOVERY ($SYNC_BRANCH)"
+          repo init --depth=1 -u "$MANIFEST_URL" -b "$SYNC_BRANCH"
           repo sync -c -j"$(nproc --all)" --force-sync --no-clone-bundle --no-tags
         fi
 
-    # NOT: patch-reboot.sh disaridan indirilip calistiriliyor; repoya koyup oradan calistirmak daha guvenli
-    - name: Patch Reboot for Samsung OneUI 7
+    - name: Patch Reboot for Samsung OneUI 7 and higher versions
       if: inputs.PATCH_REBOOT
       run: |
         cd "$SRC_DIR"
@@ -262,15 +307,12 @@ jobs:
         fi
         git clone "$CLONE_URL" -b "$DEVICE_TREE_BRANCH" ./device_tree
         cd device_tree
-        # Token .git/config icinde kalmasin
         git remote set-url origin "$DEVICE_TREE"
         echo "COMMIT_ID=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
 
     - name: Extracting variables from .mk file
       run: |
         cd "$SRC_DIR/device_tree"
-
-        # $1 = degisken adi, $2 = dosya
         get_var() {
           sed -n "/^[[:space:]]*$1[[:space:]]*:=/{s/^[^=]*=[[:space:]]*//;s/[[:space:]]*\$//;p;q}" "$2"
         }
@@ -278,8 +320,6 @@ jobs:
         DEVICE_MAKEFILE=""
         DEVICE_DIRECTORY=""
         DEVICE_NAME=""
-
-        # Once beklenen onekli (twrp_, omni_, pb_) .mk dosyasi, bulunamazsa ilk gecerli olan
         for prefix in $PREFER_PREFIXES ""; do
           for file in *.mk; do
             [ -f "$file" ] || continue
@@ -366,6 +406,7 @@ jobs:
           boot)       TARGET_IMG="boot.img" ;;
           vendorboot) TARGET_IMG="vendor_boot.img" ;;
         esac
+        PART="${TARGET_IMG%.img}"
 
         case "$RECOVERY" in
           OrangeFox) PATTERNS=("OrangeFox*.img" "OrangeFox*.img.tar" "OrangeFox*.zip" "ramdisk-recovery.*") ;;
@@ -378,7 +419,6 @@ jobs:
           for f in "$OUT"/$pat; do
             base=$(basename "$f")
             case "$base" in
-              # Genel isimli dosyalar farkli recovery'lerde cakismasin
               recovery.img|boot.img|vendor_boot.img|ramdisk-recovery.*)
                 out="${RECOVERY}-${DEVICE_NAME}-${BUILD_DATE}-${base}" ;;
               *)
@@ -389,29 +429,111 @@ jobs:
         done
 
         has_img=false
-        has_zip=false
         for f in "$STAGE"/*.img; do
           [[ "$f" == *ramdisk-recovery* ]] || has_img=true
         done
-        for f in "$STAGE"/*.zip; do
-          has_zip=true
-        done
-
         if [ "$has_img" != "true" ]; then
           echo "::error::Cikti .img dosyasi bulunamadi ($OUT)"
           ls -la "$OUT" || true
           exit 1
         fi
-        if [ "$has_zip" != "true" ]; then
-          echo "::warning::Cikti .zip dosyasi bulunamadi"
+
+        # ------------------------------------------------------------
+        # POWERED BY OLI88
+        # ------------------------------------------------------------
+        PKG_IMG="$OUT/$TARGET_IMG"
+        if [ ! -f "$PKG_IMG" ]; then
+          echo "::error::$TARGET_IMG bulunamadi, ek paketler uretilemedi ($OUT)"
+          exit 1
         fi
+        NAME="${RECOVERY}-${DEVICE_NAME}-${BUILD_DATE}-${BUILD_TARGET}"
+        W="$(mktemp -d)"
+
+        mkdir -p "$W/odin"
+        cp "$PKG_IMG" "$W/odin/$TARGET_IMG"
+        (cd "$W/odin" && tar -H ustar -cf "$STAGE/${NAME}-odin.tar" "$TARGET_IMG")
+
+        mkdir -p "$W/zip/META-INF/com/google/android"
+        cp "$PKG_IMG" "$W/zip/$TARGET_IMG"
+        echo "#MAGIC" > "$W/zip/META-INF/com/google/android/updater-script"
+        cat > "$W/zip/META-INF/com/google/android/update-binary" <<'EOF'
+        #!/sbin/sh
+        OUTFD=$2
+        ZIPFILE=$3
+        ui_print() { echo "ui_print $1" >> /proc/self/fd/$OUTFD; echo "ui_print" >> /proc/self/fd/$OUTFD; }
+
+        ui_print " "
+        ui_print "Flashing @IMG@ to @PART@"
+        mkdir -p /tmp/flashimg
+        unzip -o "$ZIPFILE" "@IMG@" -d /tmp/flashimg >/dev/null 2>&1
+        [ -f /tmp/flashimg/@IMG@ ] || { ui_print "ERROR: @IMG@ not found in zip"; exit 1; }
+
+        SLOT=$(getprop ro.boot.slot_suffix)
+        BLK=""
+        for d in /dev/block/by-name /dev/block/bootdevice/by-name /dev/block/platform/*/by-name /dev/block/platform/*/*/by-name; do
+          for n in "@PART@$SLOT" "@PART@"; do
+            if [ -e "$d/$n" ]; then BLK="$d/$n"; break 2; fi
+          done
+        done
+        [ -n "$BLK" ] || { ui_print "ERROR: partition @PART@ not found"; exit 1; }
+
+        ui_print "Target: $BLK"
+        dd if=/tmp/flashimg/@IMG@ of="$BLK" bs=1048576 || { ui_print "ERROR: dd failed"; exit 1; }
+        sync
+        rm -rf /tmp/flashimg
+        ui_print "Done. Reboot to recovery to check."
+        exit 0
+        EOF
+        sed -i "s/@PART@/$PART/g; s/@IMG@/$TARGET_IMG/g" "$W/zip/META-INF/com/google/android/update-binary"
+        chmod 755 "$W/zip/META-INF/com/google/android/update-binary"
+        (cd "$W/zip" && zip -r9 -q "$STAGE/${NAME}-flashable.zip" .)
+        mkdir -p "$W/fb/tools"
+        cp "$PKG_IMG" "$W/fb/$TARGET_IMG"
+        for os in windows linux darwin; do
+          dest="$os"; [ "$os" = "darwin" ] && dest="macos"
+          if curl -fsSL "https://dl.google.com/android/repository/platform-tools-latest-${os}.zip" -o "$W/pt-${os}.zip" \
+             && unzip -q "$W/pt-${os}.zip" -d "$W/pt-${os}"; then
+            mv "$W/pt-${os}/platform-tools" "$W/fb/tools/$dest"
+          else
+            echo "::warning::platform-tools ($os) indirilemedi, pakete eklenmedi"
+          fi
+        done
+
+        cat > "$W/fb/flash.sh" <<'EOF'
+        #!/usr/bin/env bash
+        cd "$(dirname "$0")" || exit 1
+        case "$(uname -s)" in
+          Linux)  FB="./tools/linux/fastboot" ;;
+          Darwin) FB="./tools/macos/fastboot" ;;
+          *)      FB="fastboot" ;;
+        esac
+        [ -x "$FB" ] || { command -v fastboot >/dev/null 2>&1 && FB="fastboot"; }
+        chmod +x ./tools/*/fastboot ./tools/*/adb 2>/dev/null
+        echo "Phone must be in bootloader/fastboot mode."
+        "$FB" flash @PART@ @IMG@ || exit 1
+        "$FB" reboot recovery
+        EOF
+        cat > "$W/fb/flash.bat" <<'EOF'
+        @echo off
+        cd /d "%~dp0"
+        echo Phone must be in bootloader/fastboot mode.
+        tools\windows\fastboot.exe flash @PART@ @IMG@
+        if errorlevel 1 goto end
+        tools\windows\fastboot.exe reboot recovery
+        :end
+        pause
+        EOF
+        sed -i "s/@PART@/$PART/g; s/@IMG@/$TARGET_IMG/g" "$W/fb/flash.sh" "$W/fb/flash.bat"
+        sed -i 's/$/\r/' "$W/fb/flash.bat"
+        chmod 755 "$W/fb/flash.sh"
+        (cd "$W/fb" && zip -r9 -q "$STAGE/${NAME}-fastboot.zip" .)
 
         (cd "$STAGE" && md5sum -- *) > "${GITHUB_WORKSPACE}/release_md5.txt"
         cat "${GITHUB_WORKSPACE}/release_md5.txt"
 
         {
           echo "Recovery: ${RECOVERY}"
-          echo "Manifest Branch: ${MANIFEST_BRANCH}"
+          echo "Manifest Branch: ${SYNC_BRANCH}"
           echo "Build Target: ${BUILD_TARGET}image"
           if [ "$PRIVATE_TREE" = "true" ]; then
             echo "Device: private tree (commit ${COMMIT_ID:0:7})"
@@ -420,6 +542,12 @@ jobs:
             echo "Device: [Device Tree/Branch](${TREE_URL}/tree/${DEVICE_TREE_BRANCH})"
             echo "Commit: Most recent [commit](${TREE_URL}/commit/${COMMIT_ID}) during building."
           fi
+          echo
+          echo "Files:"
+          echo "- *.img : raw image"
+          echo "- *-flashable.zip : flash from an existing custom recovery (Install)"
+          echo "- *-odin.tar : Odin (AP slot, Samsung)"
+          echo "- *-fastboot.zip : PC package with fastboot tools (flash.bat / flash.sh)"
           echo
           echo "MD5:"
           echo '```'
