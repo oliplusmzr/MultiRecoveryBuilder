@@ -355,6 +355,15 @@ jobs:
         echo "Moving device_tree to $DEVICE_DIRECTORY/$DEVICE_NAME"
         mv device_tree "$DEVICE_DIRECTORY/$DEVICE_NAME"
 
+    - name: Sanitize OF_ path quoting in device tree
+      run: |
+        DT="$SRC_DIR/$DEVICE_DIRECTORY/$DEVICE_NAME"
+        grep -rlE '^[[:space:]]*OF_[A-Za-z0-9_]+[[:space:]]*:?=[[:space:]]*"/' "$DT" --include='*.mk' 2>/dev/null | while read -r f; do
+          sed -i -E 's/^([[:space:]]*OF_[A-Za-z0-9_]+[[:space:]]*:?=[[:space:]]*)"(\/[^"]*)"[[:space:]]*$/\1\2/' "$f"
+          echo "Quotes fixed in: $f"
+          grep -nE '^[[:space:]]*OF_[A-Za-z0-9_]+' "$f" || true
+        done
+
     - name: Installing python2 for legacy builds
       if: env.NEED_PY2 == 'true'
       run: |
