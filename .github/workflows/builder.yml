@@ -123,7 +123,7 @@ jobs:
       LDCHECKPATH: ${{ inputs.LDCHECKPATH }}
     steps:
     - name: Checkout
-      uses: actions/checkout@v4
+      uses: actions/checkout@v6
 
     - name: Display Inputs and Validate
       env:
