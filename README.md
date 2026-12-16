@@ -1,6 +1,6 @@
 # MultiRecoveryBuilder
 
-[Türkçe](README.md) | **English**
+[Türkçe](README_TR.md) | **English**
 
 A GitHub Actions workflow that builds **OrangeFox, TWRP, PBRP and SHRP** recoveries from a single place. No PC needed: pick your device tree and manifest branch, hit **Run workflow**, and the outputs are uploaded as a Release.
 
